@@ -1,0 +1,46 @@
+{
+  "updated_at": "2027-01-01T19:15:00+11:00",
+  "source": "racing-lab-v5-starter",
+  "jockeys": {
+    "James McDonald": { "rating": 0.03, "strike_rate": 0.24 },
+    "Blake Shinn": { "rating": 0.03, "strike_rate": 0.21 },
+    "William Pike": { "rating": 0.03, "strike_rate": 0.23 },
+    "Zac Lloyd": { "rating": 0.02, "strike_rate": 0.18 },
+    "Tim Clark": { "rating": 0.02, "strike_rate": 0.17 },
+    "Jason Collett": { "rating": 0.02, "strike_rate": 0.16 },
+    "Craig Williams": { "rating": 0.02, "strike_rate": 0.17 },
+    "Mark Zahra": { "rating": 0.02, "strike_rate": 0.18 },
+    "Damian Lane": { "rating": 0.02, "strike_rate": 0.18 },
+    "Jamie Melham": { "rating": 0.02, "strike_rate": 0.18 },
+    "James Orman": { "rating": 0.02, "strike_rate": 0.19 },
+    "Ryan Maloney": { "rating": 0.02, "strike_rate": 0.18 }
+  },
+  "trainers": {
+    "C J WALLER": { "rating": 0.02, "strike_rate": 0.16 },
+    "G WATERHOUSE & A BOTT": { "rating": 0.02, "strike_rate": 0.18 },
+    "C MAHER": { "rating": 0.02, "strike_rate": 0.17 },
+    "MICHAEL FREEDMAN": { "rating": 0.02, "strike_rate": 0.17 },
+    "TONY GOLLAN": { "rating": 0.02, "strike_rate": 0.19 },
+    "BEN, WILL & JD HAYES": { "rating": 0.02, "strike_rate": 0.17 },
+    "MICK PRICE & MICHAEL KENT": { "rating": 0.02, "strike_rate": 0.17 },
+    "BJORN BAKER": { "rating": 0.015, "strike_rate": 0.16 },
+    "JOSEPH PRIDE": { "rating": 0.015, "strike_rate": 0.16 }
+  },
+  "track_bias": {
+    "Canterbury": {
+      "sprint_pace_bonus": 0.02,
+      "wide_back_penalty": -0.02,
+      "note": "Tight-turning track; leaders and on-pace runners advantaged <= 1250m"
+    },
+    "Moonee Valley": {
+      "sprint_pace_bonus": 0.02,
+      "wide_back_penalty": -0.02,
+      "note": "Short straight; leaders and on-pace runners favoured"
+    },
+    "Flemington": {
+      "sprint_pace_bonus": 0.0,
+      "wide_back_penalty": 0.0,
+      "note": "Long sweeping straight; fair for all running styles"
+    }
+  }
+}

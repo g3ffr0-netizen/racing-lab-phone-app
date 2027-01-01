@@ -11,12 +11,16 @@
 </head>
 <body>
   <header>
-    <div class="row" style="justify-content:space-between;">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;">
       <div>
         <h1>🏇 Racing Lab</h1>
-        <p>v4 · 0.10× Kelly EV · Vig Stripper · Smart Form &amp; Speed Map Parser · 100% Offline</p>
+        <p>v5 · 0.10× Kelly EV · Vig Stripper · Live Sync &amp; Offline PWA</p>
       </div>
-      <button id="toggleGuideBtn" class="pill-btn" type="button">📖 Guide</button>
+      <div class="header-actions">
+        <span id="syncStatusPill" class="sync-pill" title="GitHub JSON feed sync status">⏳ Syncing…</span>
+        <button id="syncFeedBtn" class="pill-btn" type="button">🔄 Sync</button>
+        <button id="toggleGuideBtn" class="pill-btn" type="button">📖 Guide</button>
+      </div>
     </div>
   </header>
 
@@ -130,7 +134,8 @@
           <button id="exportScoredCsvBtn" class="btn gold" style="flex:1;" type="button">💾 Export Scored CSV</button>
         </div>
         <div class="row" style="margin-top:8px;">
-          <button id="resetDemoBtn" class="btn sec" style="width:100%;" type="button">🔄 Reset to Default 8-Race Canterbury Demo Card</button>
+          <button id="loadDailyCardsBtn" class="btn" style="flex:1;" type="button">📥 Load Daily Cards</button>
+          <button id="resetDemoBtn" class="btn sec" style="flex:1;" type="button">🔄 Reset Demo Card</button>
         </div>
       </section>
     </div>

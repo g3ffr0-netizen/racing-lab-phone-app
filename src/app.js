@@ -5,10 +5,17 @@ import {
   parseSportsbetText,
   mergeSportsbetIntoCard,
   detectRaceHeaderFromPaste,
+  setRatingsLookup,
   isScratchedStatus,
   safeNum,
 } from "./engine.js";
 import { DEFAULT_CARD_CSV } from "./demo-card.js";
+import {
+  syncFeeds,
+  loadCachedFeeds,
+  mergeDailyCardsSafely,
+  formatSyncTime,
+} from "./sync.js";
 
 const CARD_KEY = "racing_lab_card_v1";
 const CFG_KEY = "racing_lab_cfg_v1";
@@ -50,6 +57,8 @@ let ledger = loadLedger();
 let activeFilter = "TOP_VALUE";
 let activeTab = "card";
 let oddsBackup = {};
+let latestDailyCardsFeed = null;
+const manualPastedRaceIds = new Set();
 
 const el = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -62,6 +71,63 @@ function saveCfg() {
 }
 function saveLedger() {
   try { localStorage.setItem(LEDGER_KEY, JSON.stringify(ledger)); } catch {}
+}
+
+function updateSyncPill(status, updatedAt) {
+  const pill = el("syncStatusPill");
+  if (!pill) return;
+  pill.classList.remove("online", "offline");
+  if (status === "synced") {
+    const hm = formatSyncTime(updatedAt);
+    pill.classList.add("online");
+    pill.textContent = hm ? `🟢 Synced (${hm})` : "🟢 Synced";
+  } else if (status === "offline") {
+    pill.classList.add("offline");
+    pill.textContent = "🟠 Offline (cached)";
+  } else {
+    pill.textContent = "⏳ Syncing…";
+  }
+}
+
+async function runFeedSync({ userInitiated = false, forceLoadCards = false } = {}) {
+  const btn = el("syncFeedBtn");
+  if (btn) btn.disabled = true;
+  if (userInitiated) updateSyncPill("syncing");
+  try {
+    const res = await syncFeeds();
+    if (res.ratings) setRatingsLookup(res.ratings);
+    if (res.dailyCards) latestDailyCardsFeed = res.dailyCards;
+    updateSyncPill(res.status, res.updatedAt || res.syncedAt);
+
+    let cardMsg = "";
+    if (res.dailyCards && Array.isArray(res.dailyCards.races) && res.dailyCards.races.length > 0) {
+      const merged = mergeDailyCardsSafely(rawCard, res.dailyCards, manualPastedRaceIds, forceLoadCards);
+      if (merged.loadedRaces.length > 0) {
+        rawCard = merged.card;
+        oddsBackup = {};
+        saveCard();
+        if (forceLoadCards) {
+          manualPastedRaceIds.clear();
+          activeFilter = `R${merged.loadedRaces[0]}`;
+          setTab("card");
+        }
+        cardMsg = ` · loaded ${merged.loadedRaces.length} race(s)`;
+      }
+    }
+
+    renderCardView();
+    if (userInitiated) {
+      if (res.online) {
+        showToast(`🟢 Feed synced${cardMsg || " (ratings up to date)"}!`);
+      } else {
+        showToast("🟠 Offline — using cached ratings & local card.");
+      }
+    }
+  } catch {
+    updateSyncPill("offline");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function showToast(msg) {
@@ -381,6 +447,16 @@ function bindEvents() {
   el("tabPasteBtn").addEventListener("click", () => setTab("paste"));
   el("tabLedgerBtn").addEventListener("click", () => setTab("ledger"));
 
+  el("syncFeedBtn").addEventListener("click", () => runFeedSync({ userInitiated: true, forceLoadCards: false }));
+  el("loadDailyCardsBtn").addEventListener("click", async () => {
+    await runFeedSync({ userInitiated: false, forceLoadCards: true });
+    if (!latestDailyCardsFeed || !Array.isArray(latestDailyCardsFeed.races) || latestDailyCardsFeed.races.length === 0) {
+      showToast("ℹ️ Daily cards feed is currently empty — push races to data/daily_cards.json or paste from Sportsbet.");
+    } else {
+      showToast(`📥 Loaded daily cards${latestDailyCardsFeed.meeting ? ` (${latestDailyCardsFeed.meeting})` : ""}!`);
+    }
+  });
+
   el("toggleGuideBtn").addEventListener("click", () => {
     const g = el("guideCard");
     g.style.display = g.style.display === "none" ? "block" : "none";
@@ -444,6 +520,7 @@ function bindEvents() {
       return;
     }
     rawCard = mergeSportsbetIntoCard(rawCard, parsed, rid, replace);
+    manualPastedRaceIds.add(rid);
     oddsBackup = {};
     saveCard();
     activeFilter = `R${rid}`;
@@ -526,10 +603,16 @@ function bindEvents() {
   });
 }
 
+// Immediately hydrate any cached offline ratings before initial render, then network-first sync
+const cachedOnBoot = loadCachedFeeds();
+if (cachedOnBoot.ratings) setRatingsLookup(cachedOnBoot.ratings);
+if (cachedOnBoot.dailyCards) latestDailyCardsFeed = cachedOnBoot.dailyCards;
+
 syncControls();
 bindEvents();
 renderCardView();
 renderLedger();
+runFeedSync({ userInitiated: false, forceLoadCards: false });
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});

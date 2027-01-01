@@ -89,6 +89,68 @@ function normalizeProbs(weights) {
   return clean.map((w) => w / total);
 }
 
+let activeRatingsLookup = null;
+
+/**
+ * Load or clear synced ratings_lookup.json (jockeys, trainers, track_bias).
+ * Keeps total lookup tie-breaker strictly capped in [-0.05, +0.05] so the vig-stripped market stays anchor.
+ */
+export function setRatingsLookup(lookup) {
+  if (!lookup || typeof lookup !== "object") {
+    activeRatingsLookup = null;
+    return null;
+  }
+  activeRatingsLookup = {
+    updated_at: lookup.updated_at || null,
+    jockeys: lookup.jockeys && typeof lookup.jockeys === "object" ? lookup.jockeys : {},
+    trainers: lookup.trainers && typeof lookup.trainers === "object" ? lookup.trainers : {},
+    track_bias: lookup.track_bias && typeof lookup.track_bias === "object" ? lookup.track_bias : {},
+  };
+  return activeRatingsLookup;
+}
+
+export function getRatingsLookup() {
+  return activeRatingsLookup;
+}
+
+function lookupEntityRating(mapObj, rawName) {
+  if (!mapObj || !rawName) return 0;
+  const hay = String(rawName).trim().toLowerCase();
+  if (!hay) return 0;
+  for (const [k, v] of Object.entries(mapObj)) {
+    const key = String(k || "").trim().toLowerCase();
+    if (!key) continue;
+    if (hay === key || hay.includes(key)) {
+      const rawVal = typeof v === "number" ? v : (v && typeof v === "object" ? safeNum(v.rating ?? v.bonus ?? v.weight, 0) : 0);
+      return Number.isFinite(rawVal) ? clip(rawVal, -0.04, 0.04) : 0;
+    }
+  }
+  return 0;
+}
+
+function lookupTrackBias(biasMap, venue, dist, isFrontPace, isBackmarker, barrier) {
+  if (!biasMap || !venue) return 0;
+  const vHay = String(venue).trim().toLowerCase();
+  if (!vHay) return 0;
+  for (const [k, entry] of Object.entries(biasMap)) {
+    const key = String(k || "").trim().toLowerCase();
+    if (!key || !entry || typeof entry !== "object") continue;
+    if (vHay === key || vHay.includes(key) || key.includes(vHay)) {
+      if (dist <= 1250 && isFrontPace && Number.isFinite(safeNum(entry.sprint_pace_bonus))) {
+        return clip(Number(entry.sprint_pace_bonus), -0.04, 0.04);
+      }
+      if (dist <= 1250 && isBackmarker && barrier >= 8 && Number.isFinite(safeNum(entry.wide_back_penalty))) {
+        return clip(Number(entry.wide_back_penalty), -0.04, 0.04);
+      }
+      if (Number.isFinite(safeNum(entry.rating))) {
+        return clip(Number(entry.rating), -0.04, 0.04);
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+
 function hasWinningRecord(rec) {
   return Boolean(rec && Number.isFinite(rec.wins) && rec.wins >= 1);
 }
@@ -262,6 +324,20 @@ export function computeLogOddsSignal(row, raceCtx = null) {
     const claimBonus = clip(0.02 * allow, 0.03, 0.06);
     s += claimBonus;
     pushTag(`Claim-${allow.toFixed(1)}kg`);
+  }
+
+  // Synced offline ratings_lookup.json capped tie-breaker (strictly bounded to [-0.05, +0.05])
+  const lookup = (raceCtx && raceCtx.ratingsLookup) || activeRatingsLookup;
+  if (lookup) {
+    const jocAdj = lookupEntityRating(lookup.jockeys, row.jockey);
+    const trnAdj = lookupEntityRating(lookup.trainers, row.trainer);
+    const biasAdj = lookupTrackBias(lookup.track_bias, row.venue, dist, isFrontPace, isBackmarker, barrier);
+    const totalLookupAdj = clip(jocAdj + trnAdj + biasAdj, -0.05, 0.05);
+    if (Math.abs(totalLookupAdj) >= 0.005) {
+      s += totalLookupAdj;
+      if (jocAdj >= 0.015 || trnAdj >= 0.015) pushTag("SyncRate");
+      if (Math.abs(biasAdj) >= 0.01) pushTag("TrackBias");
+    }
   }
 
   return { shift: clip(s, -0.35, 0.35), factors: tags.join(", ") };

@@ -11,10 +11,18 @@ import {
   mergeSportsbetIntoCard,
   detectRaceHeaderFromPaste,
   computeLogOddsSignal,
+  setRatingsLookup,
   parseDeductions,
   isScratchedStatus,
   computeKellyStakes,
 } from "../src/engine.js";
+import {
+  syncFeeds,
+  loadCachedFeeds,
+  normalizeDailyCards,
+  mergeDailyCardsSafely,
+  formatSyncTime,
+} from "../src/sync.js";
 import { DEFAULT_CARD_CSV } from "../src/demo-card.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -348,16 +356,139 @@ assert.ok(dryScored.fair_book_edge_pct < 0, `Poor wet runner on Soft (6) must ha
 const sumV4Prob = activeV4.reduce((a, r) => a + r.model_prob, 0);
 assert.ok(Math.abs(sumV4Prob - 1.0) < 1e-6, `v4 model_prob must sum strictly to 1.0, got ${sumV4Prob}`);
 
-// 10. CSV round-trip
+// 10. v5 GitHub JSON Sync Bridge Tests:
+// (a) ratings_lookup.json loads cleanly & applies strictly capped tie-breaker adjustments ([-0.05, +0.05])
+const starterRatings = JSON.parse(fs.readFileSync(path.join(ROOT, "data/ratings_lookup.json"), "utf8"));
+const starterDaily = JSON.parse(fs.readFileSync(path.join(ROOT, "data/daily_cards.json"), "utf8"));
+assert.ok(starterRatings.updated_at && starterRatings.jockeys && starterRatings.trainers && starterRatings.track_bias);
+assert.ok(starterDaily.updated_at && Array.isArray(starterDaily.races));
+
+const baseRunner = {
+  venue: "Canterbury",
+  distance_m: 1200,
+  barrier: 2,
+  odds: 4.0,
+  open_odds: 4.0,
+  jockey: "James McDonald",
+  trainer: "C J WALLER",
+  speed_map: "Leader",
+  style: "Leader",
+};
+setRatingsLookup(null);
+const sigWithoutLookup = computeLogOddsSignal(baseRunner);
+setRatingsLookup(starterRatings);
+const sigWithLookup = computeLogOddsSignal(baseRunner);
+const lookupDelta = sigWithLookup.shift - sigWithoutLookup.shift;
+assert.ok(lookupDelta > 0.02 && lookupDelta <= 0.050001, `Synced lookup tie-breaker must be modest & capped <= 0.05, got ${lookupDelta}`);
+assert.ok(sigWithLookup.factors.includes("SyncRate"), `Expected SyncRate tag in '${sigWithLookup.factors}'`);
+assert.ok(sigWithLookup.factors.includes("TrackBias"), `Expected TrackBias tag in '${sigWithLookup.factors}'`);
+
+// Even extreme external weights must stay strictly capped at +0.05
+setRatingsLookup({
+  updated_at: "2027-01-01T19:20:00+11:00",
+  jockeys: { "James McDonald": 0.99 },
+  trainers: { "C J WALLER": 0.99 },
+  track_bias: { Canterbury: { sprint_pace_bonus: 0.99 } },
+});
+const sigExtreme = computeLogOddsSignal(baseRunner);
+assert.ok(sigExtreme.shift - sigWithoutLookup.shift <= 0.050001, `Extreme lookup weights must stay capped at +0.05`);
+setRatingsLookup(null);
+
+// (b) daily_cards.json parses cleanly without overwriting manually pasted Sportsbet races
+const pushedMeeting = {
+  updated_at: "2027-01-01T19:20:00+11:00",
+  meeting: "Rosehill",
+  races: [
+    {
+      race_id: 7,
+      venue: "Rosehill",
+      race_name: "Pushed R7",
+      distance_m: 1400,
+      track_cond: "Soft (5)",
+      runners: [
+        { tab_no: 1, runner: "PUSHED R7 HORSE", barrier: 3, weight_kg: 58.0, odds: 3.5, open_odds: 4.0, style: "Leader" },
+      ],
+    },
+    {
+      race_id: 8,
+      venue: "Rosehill",
+      race_name: "Pushed R8 Sprint",
+      distance_m: 1100,
+      track_cond: "Soft (5)",
+      runners: [
+        { tab_no: 1, runner: "PUSHED R8 FAV", barrier: 2, weight_kg: 57.5, odds: 2.6, open_odds: 3.0, style: "On Pace" },
+        { tab_no: 2, runner: "PUSHED R8 SCR", barrier: 6, scratched: true, status: "Scratched" },
+      ],
+    },
+  ],
+};
+const normFeed = normalizeDailyCards(pushedMeeting);
+assert.equal(normFeed.length, 3);
+assert.equal(normFeed[0].venue, "Rosehill");
+assert.equal(normFeed[2].scratched, true);
+assert.equal(normFeed[2].liveOdds, null);
+
+// Protect manually pasted R7 ("Wet Track Rocket") while auto-loading pushed R8!
+const safeMerged = mergeDailyCardsSafely(cardWithV4, pushedMeeting, new Set([7]), false);
+assert.deepEqual(safeMerged.skippedManualRaces, [7]);
+assert.deepEqual(safeMerged.loadedRaces, [8]);
+assert.ok(safeMerged.card.some((r) => r.race_id === 7 && r.runner === "WET TRACK ROCKET"), "Manual Sportsbet paste for R7 must NOT be overwritten!");
+assert.ok(safeMerged.card.some((r) => r.race_id === 8 && r.runner === "PUSHED R8 FAV"), "Non-manual R8 from daily_cards.json must load cleanly!");
+
+// Explicit "Load Daily Cards" (forceReplaceAll=true) loads the entire pushed meeting
+const forcedLoad = mergeDailyCardsSafely(cardWithV4, pushedMeeting, new Set([7]), true);
+assert.deepEqual(forcedLoad.loadedRaces, [7, 8]);
+assert.ok(forcedLoad.card.some((r) => r.race_id === 7 && r.runner === "PUSHED R7 HORSE"));
+
+// (c) Network-first sync + silent offline fallback when fetch fails
+const memStore = (() => {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+  };
+})();
+const fetchedCalls = [];
+const onlineRes = await syncFeeds({
+  storage: memStore,
+  fetchImpl: async (url, opts) => {
+    fetchedCalls.push({ url, cache: opts?.cache });
+    if (url.includes("ratings_lookup.json")) return { ok: true, json: async () => starterRatings };
+    if (url.includes("daily_cards.json")) return { ok: true, json: async () => pushedMeeting };
+    return { ok: false };
+  },
+});
+assert.equal(onlineRes.status, "synced");
+assert.equal(onlineRes.online, true);
+assert.equal(fetchedCalls.length, 2);
+assert.ok(fetchedCalls.every((c) => c.cache === "no-store" && c.url.includes("?t=")), "Must fetch with cache: 'no-store' and cache-busting ?t=");
+assert.equal(onlineRes.dailyCards.meeting, "Rosehill");
+assert.ok(/^\d{2}:\d{2}$/.test(formatSyncTime(onlineRes.updatedAt)));
+
+// Simulate offline / Airplane Mode (fetch throws TypeError: Failed to fetch) -> silent fallback to cached localStorage!
+const offlineRes = await syncFeeds({
+  storage: memStore,
+  fetchImpl: async () => { throw new TypeError("Failed to fetch (offline)"); },
+});
+assert.equal(offlineRes.status, "offline");
+assert.equal(offlineRes.online, false);
+assert.deepEqual(offlineRes.ratings.jockeys["James McDonald"], starterRatings.jockeys["James McDonald"]);
+assert.equal(offlineRes.dailyCards.meeting, "Rosehill");
+assert.equal(loadCachedFeeds(memStore).dailyCards.meeting, "Rosehill");
+
+// 11. CSV round-trip
 const csvStr = toCsv(scored);
 assert.ok(csvStr.startsWith("race_id,") && csvStr.includes("REBEL ROYAL") && csvStr.includes('"M, W & J HAWKES"'));
 
-// 11. Zero external CDNs & full offline PWA files + SW v4 cache bump
-for (const rel of ["index.html", "styles.css", "src/app.js", "src/engine.js", "sw.js"]) {
+// 12. Zero external CDNs & full offline PWA files + SW v5 cache & network-first data strategy
+for (const rel of ["index.html", "styles.css", "src/app.js", "src/engine.js", "src/sync.js", "sw.js"]) {
   const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
   assert.ok(!/https?:\/\//i.test(txt), `External URL found in ${rel}`);
 }
-assert.ok(fs.readFileSync(path.join(ROOT, "sw.js"), "utf8").includes("racing-lab-v4"));
+const swTxt = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
+assert.ok(swTxt.includes("racing-lab-v5"));
+assert.ok(swTxt.includes("src/sync.js"));
+assert.ok(swTxt.includes("DATA_CACHE_NAME"));
 assert.ok(fs.existsSync(path.join(ROOT, "manifest.webmanifest")));
 
-console.log("ALL 45 RACING LAB v4 TESTS PASSED! (Universal Header, Speed Maps, Soft/Wet & Fast Form, SB Rating, Expert Tips Fallback, v3 Hardening, 0.10x Kelly Parity, Offline PWA)");
+console.log("ALL 58 RACING LAB v5 TESTS PASSED! (GitHub JSON Sync, Capped Lookup Tie-Breaker, Manual-Paste Safe Daily Cards, Silent Offline Fallback, SW v5, v4 Form & Speed Maps)");
