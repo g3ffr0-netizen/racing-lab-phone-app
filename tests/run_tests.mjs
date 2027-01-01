@@ -230,16 +230,134 @@ assert.equal(deduped.find((r) => r.tab_no === 2).odds, 17.00);
 assert.equal(deduped.find((r) => r.tab_no === 8).odds, 2.50);
 assert.equal(deduped.find((r) => r.tab_no === 13).odds, 3.20);
 
-// 9. CSV round-trip
+// 9. v4 Full Sportsbet Paste: Universal Header (Soft (6)), Expected Settling Position, SB Rating,
+//    Condition-Matched Records, Fast Form Badges & Expert Tips On-Pace Fallback
+const fullV4Paste = `
+Canterbury
+Soft (6)
+1200m • Listed • R7 Kia Canterbury Sprint
+1. Wet Track Rocket (2) W: 58.5kg F: 21x12 J: James McDonald T: C J Waller 4.60 4.40 4.20 4.00 1.70 4.10 TO
+Recent: 4.00 4.20 4.40 4.60
+Likes the Wet  Track Talent  Striking Dist.  In Form
+SB Rating: 98
+Expected Settling Position: Leader
+Track: 3: 2-1-0   Distance: 6: 3-1-1   Trk/Dist: 2: 2-0-0
+Good: 5: 1-1-1   Soft: 5: 3-1-0   Heavy: 1: 0-1-0   Synthetic: 0: 0-0-0
+1st Up: 3: 1-0-0   2nd Up: 3: 1-1-0   3rd Up: 2: 1-0-0
+Jcky/Horse: 4: 2-1-0
+2. Dry Track Only (9) W: 57.5kg F: 450x89 J: Anna Roper (a1.5) T: Local Stable 7.00 7.50 8.00 8.50 2.40 9.00 TO
+Recent: 8.50 8.00 7.50
+SB Rating: 84
+Expected Settling Position: Backmarker
+Track: 2: 0-0-0   Distance: 4: 0-0-1   Trk/Dist: 1: 0-0-0
+Good: 8: 3-1-1   Soft: 4: 0-0-0   Heavy: 1: 0-0-0   Synthetic: 0: 0-0-0
+3. Scratched Runner (1) W: 56.0kg Scratched ($0.14/$0.12)
+4. Collapsed Pacer (5) W: 56.5kg F: 3214 J: Zac Lloyd T: Michael Freedman 5.00 5.00 4.80 4.80 1.85 5.00 TO
+Recent: 4.80 5.00
+Ready to Fire  Proven Winner  Place Rate
+SB Rating: 92
+5. Midfield Grinder (4) W: 55.5kg F: 65432 J: Tim Clark T: Bjorn Baker 6.50 6.50 6.50 6.50 2.15 6.80 TO
+Expected Settling Position: Midfield
+SB Rating: 91
+6. Expert Pace Tip (3) W: 54.5kg F: 23x45 J: Kerrin McEvoy T: Peter Snowden 7.50 7.50 7.50 7.50 2.30 7.80 TO
+SB Rating: 90
+7. Longshot Runner (7) W: 54.0kg F: 87690 J: Tom Sherry T: Joseph Pride 15.00 16.00 17.00 18.00 4.20 19.00 TO
+Expected Settling Position: Off Pace
+SB Rating: 82
+8. Roughie (8) W: 54.0kg F: 00897 J: Dylan Gibbons T: C Maher 26.00 26.00 26.00 26.00 5.50 28.00 TO
+SB Rating: 79
+Mystery Bets
+1. Wet Track Rocket (2) 3.50
+Extra Markets
+Insure 2
+4. Collapsed Pacer (5) 2.50
+Speed Maps
+1. Wet Track Rocket (2) Leader
+Expert Tips
+On pace runners, 4, 6, 7, 8.
+1. Wet Track Rocket (2)
+`;
+
+const hdrV4 = detectRaceHeaderFromPaste(fullV4Paste);
+assert.equal(hdrV4.venue, "Canterbury");
+assert.equal(hdrV4.trackCondition, "Soft (6)");
+assert.equal(hdrV4.distanceM, 1200);
+assert.equal(hdrV4.raceClass, "Listed");
+assert.equal(hdrV4.raceId, 7);
+assert.equal(hdrV4.raceName, "Kia Canterbury Sprint");
+
+// Interstate track header check (VIC Group 1 Heavy)
+const vicHdr = detectRaceHeaderFromPaste("Flemington\nHeavy (8)\n1600m • Group 1 • R8 Australian Guineas\n1. Test Horse (1) 3.50 1.50");
+assert.equal(vicHdr.venue, "Flemington");
+assert.equal(vicHdr.trackCondition, "Heavy (8)");
+assert.equal(vicHdr.distanceM, 1600);
+assert.equal(vicHdr.raceClass, "Group 1");
+assert.equal(vicHdr.raceId, 8);
+assert.equal(vicHdr.raceName, "Australian Guineas");
+
+const parsedV4 = parseSportsbetText(fullV4Paste, hdrV4.raceId);
+assert.equal(parsedV4.length, 8, `Must parse exactly 8 unique runners and stop before Mystery Bets/Expert Tips, got ${parsedV4.length}`);
+
+// #1 Wet Track Rocket: exact odds preserved, expanded form + badges + SB Rating + Leader parsed
+const r1Rocket = parsedV4.find((r) => r.tab_no === 1);
+assert.equal(r1Rocket.open_odds, 4.60, `Expanded form must NOT corrupt open_odds (got ${r1Rocket.open_odds})`);
+assert.equal(r1Rocket.odds, 4.00, `Expanded form must NOT corrupt live odds (got ${r1Rocket.odds})`);
+assert.equal(r1Rocket.place_odds, 1.70);
+assert.equal(r1Rocket.style, "Leader");
+assert.equal(r1Rocket.speed_map, "Leader");
+assert.equal(r1Rocket.sb_rating, 98);
+assert.deepEqual(r1Rocket.soft_rec, { starts: 5, wins: 3, seconds: 1, thirds: 0 });
+assert.deepEqual(r1Rocket.trk_dist_rec, { starts: 2, wins: 2, seconds: 0, thirds: 0 });
+assert.deepEqual(r1Rocket.jcky_horse_rec, { starts: 4, wins: 2, seconds: 1, thirds: 0 });
+assert.ok(r1Rocket.fast_form_badges.includes("Likes the Wet"));
+assert.ok(r1Rocket.fast_form_badges.includes("Track Talent"));
+assert.ok(r1Rocket.fast_form_badges.includes("Striking Dist."));
+
+// #4 Collapsed Pacer & #6 Expert Pace Tip: tagged OnPace via Expert Tips fallback ("On pace runners, 4, 6, 7, 8.")
+const r4Pacer = parsedV4.find((r) => r.tab_no === 4);
+const r6Tip = parsedV4.find((r) => r.tab_no === 6);
+const r7Off = parsedV4.find((r) => r.tab_no === 7);
+assert.equal(r4Pacer.style, "OnPace", "Collapsed runner #4 must get OnPace from Expert Tips fallback");
+assert.equal(r6Tip.style, "OnPace", "Collapsed runner #6 must get OnPace from Expert Tips fallback");
+assert.equal(r7Off.style, "Off Pace", "Expanded Expected Settling Position (Off Pace) must NOT be overwritten by Expert Tips fallback");
+assert.ok(r4Pacer.fast_form_badges.includes("Ready to Fire"));
+assert.ok(r4Pacer.fast_form_badges.includes("Proven Winner"));
+assert.ok(r4Pacer.fast_form_badges.includes("Place Rate"));
+
+// Merge into R7 & score — verify header metadata updated (NO stale 1250m / Good (4)) & visible v4 tags + disciplined edge!
+const cardWithV4 = mergeSportsbetIntoCard(raw, parsedV4, 7, false);
+const scoredV4 = runRacingModel(cardWithV4, { bankroll: 1000, kellyFrac: 0.10, minEvPct: 3.0, maxStakePct: 2.0 })
+  .filter((r) => r.race_id === 7);
+const activeV4 = scoredV4.filter((r) => !isScratchedStatus(r.status));
+assert.equal(activeV4.length, 7);
+assert.equal(activeV4[0].venue, "Canterbury");
+assert.equal(activeV4[0].track_cond, "Soft (6)");
+assert.equal(activeV4[0].distance_m, 1200);
+assert.equal(activeV4[0].race_name, "Kia Canterbury Sprint");
+
+const rocketScored = activeV4.find((r) => r.tab_no === 1);
+for (const tag of ["TrkWin", "DistWin", "WetSpec", "A1-Combo", "SB-Top"]) {
+  assert.ok(rocketScored.factors.includes(tag), `Expected visible factor tag '${tag}' in '${rocketScored.factors}'`);
+}
+assert.ok(rocketScored.fair_book_edge_pct > 5.0 && rocketScored.fair_book_edge_pct < 30.0, `Disciplined edge expected (5..30%), got ${rocketScored.fair_book_edge_pct}%`);
+
+const dryScored = activeV4.find((r) => r.tab_no === 2);
+assert.ok(dryScored.factors.includes("WetQuery"), `Soft 4: 0-0-0 runner on Soft (6) must receive WetQuery tag: ${dryScored.factors}`);
+assert.ok(dryScored.fair_book_edge_pct < 0, `Poor wet runner on Soft (6) must have negative FB edge, got ${dryScored.fair_book_edge_pct}%`);
+
+const sumV4Prob = activeV4.reduce((a, r) => a + r.model_prob, 0);
+assert.ok(Math.abs(sumV4Prob - 1.0) < 1e-6, `v4 model_prob must sum strictly to 1.0, got ${sumV4Prob}`);
+
+// 10. CSV round-trip
 const csvStr = toCsv(scored);
 assert.ok(csvStr.startsWith("race_id,") && csvStr.includes("REBEL ROYAL") && csvStr.includes('"M, W & J HAWKES"'));
 
-// 10. Zero external CDNs & full offline PWA files + SW v3 cache bump
+// 11. Zero external CDNs & full offline PWA files + SW v4 cache bump
 for (const rel of ["index.html", "styles.css", "src/app.js", "src/engine.js", "sw.js"]) {
   const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
   assert.ok(!/https?:\/\//i.test(txt), `External URL found in ${rel}`);
 }
-assert.ok(fs.readFileSync(path.join(ROOT, "sw.js"), "utf8").includes("racing-lab-v3"));
+assert.ok(fs.readFileSync(path.join(ROOT, "sw.js"), "utf8").includes("racing-lab-v4"));
 assert.ok(fs.existsSync(path.join(ROOT, "manifest.webmanifest")));
 
-console.log("ALL 30 RACING LAB v3 TESTS PASSED! (Extra-Market Truncation, Tab-No Dedupe, Sportsbet Flucs/TO/Recent/SCR, Clean Replace, Offline PWA)");
+console.log("ALL 45 RACING LAB v4 TESTS PASSED! (Universal Header, Speed Maps, Soft/Wet & Fast Form, SB Rating, Expert Tips Fallback, v3 Hardening, 0.10x Kelly Parity, Offline PWA)");

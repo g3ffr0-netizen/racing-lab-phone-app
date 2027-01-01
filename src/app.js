@@ -164,8 +164,21 @@ function renderCardView() {
     const first = view[0];
     metaBanner.style.display = first ? "block" : "none";
     if (first) {
-      const ov = Number.isFinite(first.race_overround_pct) ? ` · Book ${first.race_overround_pct}%` : "";
-      metaBanner.textContent = `R${rid} ${first.race_time || ""} · ${first.race_name || ""} · ${first.distance_m || ""}m · ${first.track_cond || ""}${ov}`;
+      const ov = Number.isFinite(first.race_overround_pct) ? `Book ${first.race_overround_pct}%` : "";
+      const venueTxt = first.venue ? `${first.venue}` : "";
+      const clsTxt = first.race_class && !(first.race_name || "").toLowerCase().includes(first.race_class.toLowerCase())
+        ? `(${first.race_class})`
+        : "";
+      const raceTitle = [first.race_name || `Race ${rid}`, clsTxt].filter(Boolean).join(" ");
+      const parts = [
+        venueTxt,
+        `R${rid}${first.race_time ? ` ${first.race_time}` : ""}`,
+        raceTitle,
+        first.distance_m ? `${first.distance_m}m` : "",
+        first.track_cond || "",
+        ov,
+      ].filter(Boolean);
+      metaBanner.textContent = parts.join(" · ");
     }
   } else {
     metaBanner.style.display = "none";
@@ -206,7 +219,7 @@ function renderCardView() {
           <div class="r-head">
             <div>
               <div class="r-title">R${r.race_id} #${Number.isFinite(r.tab_no) ? r.tab_no : "?"} ${esc(r.runner)}</div>
-              <div class="r-sub">BP ${Number.isFinite(r.barrier) ? r.barrier : "–"} · ${Number.isFinite(r.weight_kg) ? `${r.weight_kg}kg` : ""} · ${esc(r.jockey || "TBA")} · ${esc(r.speed_map || "")}</div>
+              <div class="r-sub">BP ${Number.isFinite(r.barrier) ? r.barrier : "–"} · ${Number.isFinite(r.weight_kg) ? `${r.weight_kg}kg` : ""} · ${esc(r.jockey || "TBA")} · ${esc(r.style || r.speed_map || "No Speed Map")}${Number.isFinite(safeNum(r.sb_rating)) ? ` · SB ${Math.round(safeNum(r.sb_rating))}` : ""}</div>
             </div>
             ${badge}
           </div>
@@ -437,7 +450,9 @@ function bindEvents() {
     setTab("card");
     renderCardView();
     const nScr = parsed.filter((r) => isScratchedStatus(r.status)).length;
-    showToast(`✅ R${rid}: parsed ${parsed.length} runners (${parsed.length - nScr} active, ${nScr} SCR) — recalculated!`);
+    const hdrBits = [hdr.distanceM ? `${hdr.distanceM}m` : "", hdr.trackCondition || ""].filter(Boolean).join(" · ");
+    const hdrLabel = `${hdr.venue ? `${hdr.venue} ` : ""}R${rid}${hdrBits ? ` (${hdrBits})` : ""}`;
+    showToast(`✅ ${hdrLabel}: parsed ${parsed.length} runners (${parsed.length - nScr} active, ${nScr} SCR) — recalculated!`);
   });
   el("clearPasteBtn").addEventListener("click", () => { el("pasteRawInput").value = ""; });
 
