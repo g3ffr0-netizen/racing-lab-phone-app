@@ -4,6 +4,7 @@ import {
   runRacingModel,
   parseSportsbetText,
   mergeSportsbetIntoCard,
+  detectRaceHeaderFromPaste,
   isScratchedStatus,
   safeNum,
 } from "./engine.js";
@@ -79,6 +80,10 @@ function setTab(tab) {
   el("viewCard").style.display = tab === "card" ? "block" : "none";
   el("viewPaste").style.display = tab === "paste" ? "block" : "none";
   el("viewLedger").style.display = tab === "ledger" ? "block" : "none";
+  if (tab === "paste" && activeFilter.startsWith("R")) {
+    const activeRid = Number(activeFilter.slice(1));
+    if (activeRid >= 1 && activeRid <= 15) el("pasteRaceId").value = String(activeRid);
+  }
 }
 
 function syncControls() {
@@ -130,6 +135,10 @@ function renderCardView() {
   rStrip.querySelectorAll(".filter-pill").forEach((b) => {
     b.addEventListener("click", () => {
       activeFilter = b.dataset.filter;
+      if (activeFilter.startsWith("R")) {
+        const rid = Number(activeFilter.slice(1));
+        if (rid >= 1 && rid <= 15) el("pasteRaceId").value = String(rid);
+      }
       renderCardView();
     });
   });
@@ -241,14 +250,18 @@ function renderCardView() {
       const row = rawCard[idx];
       if (isScratchedStatus(row.status)) {
         row.status = "Active";
+        row.scratched = false;
         if (!Number.isFinite(safeNum(row.odds)) && Number.isFinite(oddsBackup[idx])) {
           row.odds = oddsBackup[idx];
+          row.liveOdds = oddsBackup[idx];
         }
         delete oddsBackup[idx];
         showToast(`Restored ${row.runner} to Active`);
       } else {
         oddsBackup[idx] = safeNum(row.odds);
         row.status = "Scratched";
+        row.scratched = true;
+        row.liveOdds = null;
         showToast(`Scratched ${row.runner} — race overround & fair odds recalculated!`);
       }
       saveCard();
@@ -400,22 +413,31 @@ function bindEvents() {
     renderCardView();
   });
 
-  // Sportsbet Paste Parser
+  // Sportsbet Paste Parser (auto-detects R\d+ from pasted header, defaults to active race, auto-switches after parse)
+  el("pasteRawInput").addEventListener("input", () => {
+    const hdr = detectRaceHeaderFromPaste(el("pasteRawInput").value);
+    if (hdr.raceId) el("pasteRaceId").value = String(hdr.raceId);
+  });
+
   el("parsePasteBtn").addEventListener("click", () => {
-    const rid = Math.max(1, Number(el("pasteRaceId").value) || 1);
+    const rawTxt = el("pasteRawInput").value;
+    const hdr = detectRaceHeaderFromPaste(rawTxt);
+    const rid = hdr.raceId || Math.max(1, Number(el("pasteRaceId").value) || 1);
+    el("pasteRaceId").value = String(rid);
     const replace = el("pasteReplaceChk").checked;
-    const parsed = parseSportsbetText(el("pasteRawInput").value, rid);
+    const parsed = parseSportsbetText(rawTxt, rid);
     if (!parsed.length) {
-      showToast("No runners detected — paste Sportsbet list like '1. HORSE NAME (4)' + odds");
+      showToast("No runners detected — paste Sportsbet list like '3. Pleasure Artist (8) W: 61.0kg ... 10.00 9.50 9.00 8.50 2.20 TO'");
       return;
     }
     rawCard = mergeSportsbetIntoCard(rawCard, parsed, rid, replace);
+    oddsBackup = {};
     saveCard();
     activeFilter = `R${rid}`;
     setTab("card");
     renderCardView();
     const nScr = parsed.filter((r) => isScratchedStatus(r.status)).length;
-    showToast(`✅ R${rid}: parsed ${parsed.length} runners (${parsed.length - nScr} active, ${nScr} SCR)!`);
+    showToast(`✅ R${rid}: parsed ${parsed.length} runners (${parsed.length - nScr} active, ${nScr} SCR) — recalculated!`);
   });
   el("clearPasteBtn").addEventListener("click", () => { el("pasteRawInput").value = ""; });
 

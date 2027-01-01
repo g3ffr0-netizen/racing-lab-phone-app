@@ -13,7 +13,6 @@ export const ELITE_TRAINERS = [
 ];
 
 const DEDUCTION_RE = /\$(\d+(?:\.\d+)?)(?:\s*\/\s*\$(\d+(?:\.\d+)?))?/i;
-const RUNNER_HEADER_RE = /^\s*(\d{1,2})\s*[.)]\s+([A-Za-z][A-Za-z0-9'’\-\s()]{1,45}?)(?:\s*\((\d{1,2})\))?\s*$/;
 const TAB_LINE_RE = /^\s*(\d{1,2})\s+([A-Za-z][A-Za-z0-9'’\-\s()]{1,35}?)\s+(?:(\d{1,2})\s+)?\$?(\d+(?:\.\d+)?)(?:\s+\$?(\d+(?:\.\d+)?))?\s*$/;
 const WEIGHT_RE = /\b(\d{2}(?:\.\d)?)\s*kg\b/i;
 const CLAIM_RE = /\(a\s*(\d+(?:\.\d)?)\)/i;
@@ -353,16 +352,70 @@ export function toCsv(rows, columns = null) {
 }
 
 /**
- * Parse copy-pasted Sportsbet Chrome/phone race text into runner objects.
+ * Detect race number (e.g. "1900m R5 ...", "Race 5") and optional distance from pasted header lines.
+ */
+export function detectRaceHeaderFromPaste(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let raceId = null;
+  let distanceM = null;
+  for (let i = 0; i < Math.min(lines.length, 6); i++) {
+    const ln = lines[i];
+    // Stop scanning header once we hit the first runner row ("1. HORSE...")
+    if (/^\s*\d{1,2}\s*[.)]\s+[A-Za-z]/.test(ln)) break;
+    if (raceId === null) {
+      const mR = /\b(?:R|Race\s*)(\d{1,2})\b/i.exec(ln);
+      if (mR) {
+        const n = Number(mR[1]);
+        if (n >= 1 && n <= 15) raceId = n;
+      }
+    }
+    if (distanceM === null) {
+      const mD = /\b(\d{3,4})\s*m\b/i.exec(ln);
+      if (mD) {
+        const d = Number(mD[1]);
+        if (d >= 800 && d <= 4000) distanceM = d;
+      }
+    }
+  }
+  return { raceId, distanceM };
+}
+
+function deriveFormStats(formStr) {
+  const clean = String(formStr || "").trim().toLowerCase();
+  if (!clean || !/[0-9]/.test(clean)) return { runs_from_spell: NaN, last_finish: NaN };
+  const lastCh = clean[clean.length - 1];
+  const lastFinish = /[0-9]/.test(lastCh) ? (lastCh === "0" ? 10 : Number(lastCh)) : NaN;
+  const parts = clean.split("x");
+  const tail = parts[parts.length - 1] || "";
+  const runsSinceSpell = (tail.match(/[0-9]/g) || []).length;
+  return { runs_from_spell: runsSinceSpell + 1, last_finish: lastFinish };
+}
+
+/**
+ * Parse copy-pasted Sportsbet desktop/mobile race text into clean runner objects.
+ * - Handles single-line desktop rows ("3. Pleasure Artist (8) W: 61.0kg ... 10.00 9.50 9.00 8.50 2.20 9.00 TO")
+ *   and multi-line mobile blocks.
+ * - Ignores everything at/after "Recent:" and after "TO" / "Tote".
+ * - Maps 4+ prices before TO -> open_odds = 1st, odds = 4th (Win Fixed), place_odds = 5th (Place Fixed).
+ * - Maps 2 prices (Flucs hidden) -> odds = 1st, open_odds = 1st, place_odds = 2nd.
+ * - Marks Scratched/SCR cleanly with scratched: true, liveOdds: null, odds: NaN (never parses deductions as odds).
  */
 export function parseSportsbetText(rawText, raceId = 1) {
   const lines = String(rawText || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (!lines.length) return [];
 
+  const headerInfo = detectRaceHeaderFromPaste(rawText);
+  const effectiveRaceId = Number(raceId) || headerInfo.raceId || 1;
+  const numberedStartRe = /^\s*(\d{1,2})\s*[.)]\s+(.+)$/;
+  const barrierSplitRe = /^([A-Za-z0-9][A-Za-z0-9'’\-\s()]*?)\s*\((\d{1,2})\)(?:\s+(.*))?$/;
+
   const blocks = [];
+  let skippingRecent = false;
   for (const ln of lines) {
+    // Check compact single-line format ("1 HORSE NAME 4.50 1.80")
     const mCompact = TAB_LINE_RE.exec(ln);
-    if (mCompact && !/^(race |barrier |j:|t:)/i.test(ln)) {
+    if (mCompact && !/^(race |barrier |j:|t:|w:|f:|recent:)/i.test(ln)) {
+      skippingRecent = false;
       const tabNo = Number(mCompact[1]);
       const rname = mCompact[2].trim().toUpperCase();
       const bp = mCompact[3] ? Number(mCompact[3]) : NaN;
@@ -370,83 +423,190 @@ export function parseSportsbetText(rawText, raceId = 1) {
       blocks.push({ tabNo, rname, bp, body: rest });
       continue;
     }
-    const mHdr = RUNNER_HEADER_RE.exec(ln);
-    if (mHdr) {
-      const tabNo = Number(mHdr[1]);
-      let rawName = mHdr[2].trim();
-      let bp = mHdr[3] ? Number(mHdr[3]) : NaN;
-      const mTail = /\((\d{1,2})\)\s*$/.exec(rawName);
-      if (mTail && !Number.isFinite(bp)) {
-        bp = Number(mTail[1]);
-        rawName = rawName.slice(0, mTail.index).trim();
+
+    // Check numbered runner header (standalone "1. REBEL ROYAL (1)" and desktop "3. Pleasure Artist (8) W: 61.0kg ...")
+    const mNum = numberedStartRe.exec(ln);
+    if (mNum && /[A-Za-z]/.test(mNum[2])) {
+      skippingRecent = false;
+      const tabNo = Number(mNum[1]);
+      const restStr = mNum[2].trim();
+      let rawName = restStr;
+      let bp = NaN;
+      let inlineRest = "";
+
+      const mBp = barrierSplitRe.exec(restStr);
+      if (mBp && !/\b(?:W:|F:|J:|T:|Scratched\b|SCR\b)/i.test(mBp[1])) {
+        rawName = mBp[1].trim();
+        bp = Number(mBp[2]);
+        inlineRest = (mBp[3] || "").trim();
+      } else {
+        const mMetaStart = /\b(?:W:|F:|J:|T:|Scratched\b|SCR\b)|\s+(?:\$\d{1,3}(?:\.\d{1,2})?|\d{1,3}\.\d{1,2})\b/i.exec(restStr);
+        if (mMetaStart) {
+          rawName = restStr.slice(0, mMetaStart.index).trim();
+          inlineRest = restStr.slice(mMetaStart.index).trim();
+        }
       }
-      blocks.push({ tabNo, rname: rawName.toUpperCase(), bp, body: [] });
-    } else if (blocks.length > 0) {
-      blocks[blocks.length - 1].body.push(ln);
+
+      const body = [];
+      if (inlineRest) body.push(inlineRest);
+      blocks.push({ tabNo, rname: rawName.toUpperCase(), bp, body });
+      continue;
+    }
+
+    if (blocks.length > 0) {
+      if (/^recent\s*:/i.test(ln)) {
+        skippingRecent = true;
+        continue;
+      }
+      if (!skippingRecent) {
+        blocks[blocks.length - 1].body.push(ln);
+      }
     }
   }
 
   return blocks.map(({ tabNo, rname, bp, body }) => {
-    const joined = body.join(" | ");
+    // Strip anything at or after "Recent:" inside any line
+    const cleanBody = [];
+    for (const rawLine of body) {
+      const mRec = /\brecent\s*:/i.exec(rawLine);
+      if (mRec) {
+        const before = rawLine.slice(0, mRec.index).trim();
+        if (before) cleanBody.push(before);
+        break;
+      }
+      cleanBody.push(rawLine);
+    }
+
+    const joined = cleanBody.join(" ");
     const isScr = /\b(scratched|scr)\b/i.test(joined);
     let status = isScr ? "Scratched" : "Active";
+    let winDed = 0;
+    let placeDed = 0;
     if (isScr) {
       const mDed = DEDUCTION_RE.exec(joined);
       if (mDed) {
         const dTxt = mDed[2] ? `$${mDed[1]}/$${mDed[2]}` : `$${mDed[1]}`;
         status = `Scratched (${dTxt} ded)`;
+        winDed = Number(mDed[1]) || 0;
+        placeDed = mDed[2] !== undefined ? Number(mDed[2]) || winDed : winDed;
       }
     }
+
+    // Extract inline/multiline W:, F:, J:, T: metadata
     let jockey = "";
     let trainer = "";
     let weightKg = NaN;
     let allowanceKg = 0;
     let formStr = "";
     let flucsStr = "";
-    const prices = [];
 
-    for (const bln of body) {
-      const low = bln.toLowerCase();
-      if (low.startsWith("j:")) { jockey = bln.slice(2).trim(); continue; }
-      if (low.startsWith("t:")) { trainer = bln.slice(2).trim().toUpperCase(); continue; }
-      if (bln.includes("->")) { flucsStr = bln; continue; }
-      const mW = WEIGHT_RE.exec(bln);
-      if (mW && !Number.isFinite(weightKg)) weightKg = Number(mW[1]);
-      const mC = CLAIM_RE.exec(bln);
-      if (mC) allowanceKg = Number(mC[1]);
-      if (!Number.isFinite(bp)) {
-        const mB = /\b(?:barrier|bp|gate)\s*[:#]?\s*(\d{1,2})\b/i.exec(bln);
-        if (mB) bp = Number(mB[1]);
+    const mW = WEIGHT_RE.exec(joined);
+    if (mW) weightKg = Number(mW[1]);
+    const mC = CLAIM_RE.exec(joined);
+    if (mC) allowanceKg = Number(mC[1]);
+    if (!Number.isFinite(bp)) {
+      const mB = /\b(?:barrier|bp|gate)\s*[:#]?\s*(\d{1,2})\b/i.exec(joined);
+      if (mB) bp = Number(mB[1]);
+    }
+    const mFormTag = /\bF:\s*([0-9xX]{1,10})\b/i.exec(joined);
+    if (mFormTag) {
+      formStr = mFormTag[1];
+    } else {
+      for (const bln of cleanBody) {
+        if (!/^(win|place|fixed|fluc|scr)/i.test(bln) && FORM_RE.test(bln) && /\d/.test(bln) && !/^\d{1,2}$/.test(bln)) {
+          formStr = bln;
+          break;
+        }
       }
-      if (!formStr && !/^(win|place|fixed|fluc|scr)/i.test(bln)) {
-        const mF = FORM_RE.exec(bln);
-        if (mF && /\d/.test(bln) && !/^\d{1,2}$/.test(bln)) {
-          formStr = mF[1];
+    }
+    const mJ = /\bJ:\s*([^|]+?)(?=\s+\b(?:T:|W:|F:|Scratched\b|SCR\b)|\s+\$?\d+(?:\.\d{1,2})\b|$)/i.exec(joined);
+    if (mJ) jockey = mJ[1].trim();
+    const mT = /\bT:\s*([^|]+?)(?=\s+\b(?:J:|W:|F:|Scratched\b|SCR\b)|\s+\$?\d+(?:\.\d{1,2})\b|$)/i.exec(joined);
+    if (mT) trainer = mT[1].trim().toUpperCase();
+
+    // Extract prices strictly for active runners (NEVER from scratchings/deductions or after TO/Tote/Recent:)
+    let winOdds = NaN;
+    let placeOdds = NaN;
+    let openOdds = NaN;
+
+    if (!isScr) {
+      const prices = [];
+      for (const bln of cleanBody) {
+        if (bln.includes("->")) {
+          flucsStr = bln;
           continue;
         }
-      }
-      if (!isScr && !mW && !low.includes("kg") && !low.includes("career") && PRICE_LINE_RE.test(bln)) {
-        for (const m of bln.matchAll(PRICE_TOKEN_RE)) {
-          const v = Number(m[1]);
-          if (v >= 1.01 && v <= 501.0) prices.push(v);
+        // Standalone "TO" / "Tote" line following a multi-line Tote price -> drop the trailing Tote price & stop
+        if (/^(?:TO|Tote)\b/i.test(bln.trim())) {
+          if (prices.length === 3 || prices.length >= 6) prices.pop();
+          break;
+        }
+        // Strip Tote price immediately before TO/Tote ("... 9.00 TO") and anything after TO/Tote
+        const beforeTo = bln
+          .replace(/(?:^|\s)\$?\d{1,3}(?:\.\d{1,2})?\s+\b(?:TO|Tote)\b.*$/i, "")
+          .split(/\b(?:TO|Tote)\b/i)[0];
+        // Case A: standalone price line (e.g. "2.30" or "2.30 1.20")
+        if (PRICE_LINE_RE.test(beforeTo.trim()) && !/\bkg\b/i.test(beforeTo) && !/\bcareer\b/i.test(beforeTo)) {
+          for (const m of beforeTo.matchAll(PRICE_TOKEN_RE)) {
+            const v = Number(m[1]);
+            if (v >= 1.01 && v <= 501.0) prices.push(v);
+          }
+          continue;
+        }
+        // Case B: inline Sportsbet desktop/mobile row — strip metadata prefix and read trailing decimal/$ prices
+        const stripped = beforeTo
+          .replace(/\bW:\s*\d{2}(?:\.\d)?\s*kg\b/gi, " ")
+          .replace(/\b\d{2}(?:\.\d)?\s*kg\b/gi, " ")
+          .replace(/\(a\s*\d+(?:\.\d)?\)/gi, " ")
+          .replace(/\bF:\s*[0-9xX]+\b/gi, " ")
+          .replace(/\b(?:barrier|bp|gate)\s*[:#]?\s*\d{1,2}\b/gi, " ");
+        const trailingMatch = /(?:^|\s)((?:(?:\$\d{1,3}(?:\.\d{1,2})?|\d{1,3}\.\d{1,2})(?:\s+(?:\$\d{1,3}(?:\.\d{1,2})?|\d{1,3}\.\d{1,2}))*))\s*$/.exec(stripped);
+        if (trailingMatch) {
+          for (const m of trailingMatch[1].matchAll(/\$?(\d{1,3}(?:\.\d{1,2})?)/g)) {
+            const v = Number(m[1]);
+            if (v >= 1.01 && v <= 501.0) prices.push(v);
+          }
         }
       }
+
+      if (prices.length >= 4) {
+        // Sportsbet Flucs ON: [Open, Fluc1, Fluc2, Win Fixed, Place Fixed, ...]
+        openOdds = prices[0];
+        winOdds = prices[3];
+        placeOdds = prices.length >= 5 ? prices[4] : NaN;
+        if (!flucsStr) {
+          flucsStr = prices.slice(0, 4).map((v) => v.toFixed(2)).join(" -> ");
+        }
+      } else if (prices.length === 3) {
+        // 3-column fallback (Open, Win, Place)
+        openOdds = prices[0];
+        winOdds = prices[1];
+        placeOdds = prices[2];
+      } else if (prices.length === 2) {
+        // Sportsbet Flucs hidden: [Win Fixed, Place Fixed] -> openOdds = liveOdds
+        winOdds = prices[0];
+        openOdds = prices[0];
+        placeOdds = prices[1];
+      } else if (prices.length === 1) {
+        winOdds = prices[0];
+        openOdds = prices[0];
+      }
+
+      if (flucsStr && !Number.isFinite(openOdds)) {
+        const mOpen = /\$?(\d{1,3}(?:\.\d{1,2})?)/.exec(flucsStr);
+        if (mOpen) {
+          const ov = Number(mOpen[1]);
+          if (ov >= 1.01 && ov <= 501.0) openOdds = ov;
+        }
+      }
+      if (!Number.isFinite(openOdds) && Number.isFinite(winOdds)) openOdds = winOdds;
     }
 
-    const winOdds = !isScr && prices.length >= 1 ? prices[0] : NaN;
-    const placeOdds = !isScr && prices.length >= 2 ? prices[1] : NaN;
-    let openOdds = NaN;
-    if (flucsStr) {
-      const mOpen = /\$?(\d{1,3}(?:\.\d{1,2})?)/.exec(flucsStr);
-      if (mOpen) {
-        const ov = Number(mOpen[1]);
-        if (ov >= 1.01 && ov <= 501.0) openOdds = ov;
-      }
-    }
-    if (!Number.isFinite(openOdds) && Number.isFinite(winOdds)) openOdds = winOdds;
+    const formStats = deriveFormStats(formStr);
 
     return {
-      race_id: Number(raceId) || 1,
+      race_id: effectiveRaceId,
+      distance_m: headerInfo.distanceM ?? undefined,
       tab_no: tabNo,
       runner: rname,
       barrier: bp,
@@ -455,48 +615,65 @@ export function parseSportsbetText(rawText, raceId = 1) {
       jockey,
       trainer,
       form: formStr,
+      runs_from_spell: formStats.runs_from_spell,
+      last_finish: formStats.last_finish,
+      scratched: isScr,
       status,
-      odds: winOdds,
-      place_odds: placeOdds,
-      open_odds: openOdds,
-      flucs: flucsStr,
+      win_deduction: winDed,
+      place_deduction: placeDed,
+      odds: isScr ? NaN : winOdds,
+      liveOdds: isScr || !Number.isFinite(winOdds) ? null : winOdds,
+      place_odds: isScr ? NaN : placeOdds,
+      open_odds: isScr ? NaN : openOdds,
+      openOdds: isScr || !Number.isFinite(openOdds) ? null : openOdds,
+      flucs: isScr ? "" : flucsStr,
     };
   });
 }
 
 /**
- * Smart merge parsed Sportsbet runners into existing card (preserving speed maps, form, TCDW).
+ * Merge parsed Sportsbet runners into card for `raceId`.
+ * - Matches strictly by normalized horse name (NEVER merges different horses by saddlecloth/tab_no!).
+ * - If `replaceRace` is true OR pasted horse names do not match existing runners in `raceId`,
+ *   performs a full clean replace wiping all stale names, open_odds, speed_map, tcdw & form tags.
  */
 export function mergeSportsbetIntoCard(cardRows, parsedRows, raceId, replaceRace = false) {
   if (!parsedRows || parsedRows.length === 0) return cardRows.map((r) => ({ ...r }));
   const rid = Number(raceId) || 1;
   const base = cardRows.map((r) => ({ ...r }));
-  const hasRace = base.some((r) => Number(r.race_id) === rid);
+  const raceIndices = [];
+  base.forEach((r, idx) => { if (Number(r.race_id) === rid) raceIndices.push(idx); });
+  const hasRace = raceIndices.length > 0;
 
-  if (replaceRace || !hasRace) {
+  const byName = new Map();
+  raceIndices.forEach((idx) => {
+    byName.set(normName(base[idx].runner), idx);
+  });
+
+  let nameMatchCount = 0;
+  for (const prow of parsedRows) {
+    if (byName.has(normName(prow.runner))) nameMatchCount++;
+  }
+
+  // Full clean replace whenever requested, race doesn't exist, or pasted horses don't match existing field
+  const shouldReplace = replaceRace || !hasRace || nameMatchCount === 0 || nameMatchCount < Math.ceil(parsedRows.length * 0.4);
+  if (shouldReplace) {
     const others = base.filter((r) => Number(r.race_id) !== rid);
+    const detectedDist = parsedRows.find((p) => Number.isFinite(safeNum(p.distance_m)))?.distance_m;
     const added = parsedRows.map((p) => ({
       race_time: "",
       race_name: `Race ${rid}`,
-      distance_m: 1250,
       track_cond: "Good (4)",
       speed_map: "No Speed Map",
       tcdw: "",
       ...p,
       race_id: rid,
+      distance_m: Number.isFinite(safeNum(p.distance_m)) ? Number(p.distance_m) : (Number.isFinite(safeNum(detectedDist)) ? Number(detectedDist) : 1250),
     }));
     return [...others, ...added];
   }
 
-  const raceIndices = [];
-  base.forEach((r, idx) => { if (Number(r.race_id) === rid) raceIndices.push(idx); });
-  const byName = new Map();
-  const byTab = new Map();
-  raceIndices.forEach((idx) => {
-    byName.set(normName(base[idx].runner), idx);
-    const tn = safeNum(base[idx].tab_no);
-    if (Number.isFinite(tn)) byTab.set(Math.round(tn), idx);
-  });
+  // Same-race Smart Merge (strictly by horse name — preserves speed_map & tcdw, updates live & open odds cleanly)
   const first = base[raceIndices[0]] || {};
   const templateMeta = {
     race_time: first.race_time || "",
@@ -509,20 +686,34 @@ export function mergeSportsbetIntoCard(cardRows, parsedRows, raceId, replaceRace
 
   const appended = [];
   for (const prow of parsedRows) {
-    let target = byName.get(normName(prow.runner));
-    if (target === undefined && Number.isFinite(safeNum(prow.tab_no))) {
-      target = byTab.get(Math.round(Number(prow.tab_no)));
-    }
+    const target = byName.get(normName(prow.runner));
     if (target !== undefined) {
       const dst = base[target];
       dst.status = prow.status;
-      if (isScratchedStatus(prow.status)) dst.odds = NaN;
-      else if (Number.isFinite(safeNum(prow.odds))) dst.odds = Number(prow.odds);
-      if (Number.isFinite(safeNum(prow.place_odds))) dst.place_odds = Number(prow.place_odds);
+      dst.scratched = isScratchedStatus(prow.status);
+      if (isScratchedStatus(prow.status)) {
+        dst.odds = NaN;
+        dst.liveOdds = null;
+        dst.open_odds = NaN;
+        dst.openOdds = null;
+        dst.place_odds = NaN;
+      } else {
+        if (Number.isFinite(safeNum(prow.odds))) {
+          dst.odds = Number(prow.odds);
+          dst.liveOdds = Number(prow.odds);
+        }
+        if (Number.isFinite(safeNum(prow.open_odds))) {
+          dst.open_odds = Number(prow.open_odds);
+          dst.openOdds = Number(prow.open_odds);
+        }
+        if (Number.isFinite(safeNum(prow.place_odds))) {
+          dst.place_odds = Number(prow.place_odds);
+        }
+      }
       for (const k of ["flucs", "jockey", "trainer", "form"]) {
         if (String(prow[k] || "").trim()) dst[k] = prow[k];
       }
-      for (const k of ["barrier", "weight_kg"]) {
+      for (const k of ["barrier", "weight_kg", "runs_from_spell", "last_finish"]) {
         if (Number.isFinite(safeNum(prow[k]))) dst[k] = Number(prow[k]);
       }
       if (safeNum(prow.allowance_kg, 0) > 0) dst.allowance_kg = Number(prow.allowance_kg);
