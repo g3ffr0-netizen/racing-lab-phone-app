@@ -191,16 +191,55 @@ assert.equal(parsedMulti[0].open_odds, 10.00);
 assert.equal(parsedMulti[0].odds, 8.50);
 assert.equal(parsedMulti[0].place_odds, 2.20);
 
-// 8. CSV round-trip
+// 8. Sportsbet Extra Markets / Speed Maps / Expert Tips truncation + saddlecloth deduplication
+const bloatedSportsbetPaste = `${canterburyR5Paste}
+Mystery Bets
+1. Morning Sun (4) 3.00 1.45
+3. Pleasure Artist (8) 8.50 2.20
+Extra Markets
+Insure 2
+1. Morning Sun (4) 2.10
+3. Pleasure Artist (8) 5.50
+Speed Maps
+1. Morning Sun (4) Leader
+3. Pleasure Artist (8) Midfield
+Expert Tips
+1. Morning Sun (4)
+3. Pleasure Artist (8)
+`;
+const parsedClean = parseSportsbetText(bloatedSportsbetPaste, 5);
+assert.equal(parsedClean.length, 9, `Must truncate before Mystery Bets/Extra Markets/Speed Maps/Expert Tips (got ${parsedClean.length})`);
+const bloatedScored = runRacingModel(mergeSportsbetIntoCard(raw, parsedClean, 5, false))
+  .filter((r) => r.race_id === 5 && !isScratchedStatus(r.status));
+assert.equal(bloatedScored.length, 7);
+assert.ok(bloatedScored[0].race_overround_pct > 105 && bloatedScored[0].race_overround_pct < 130, `Book overround must stay ~118%, got ${bloatedScored[0].race_overround_pct}%`);
+
+// Also verify saddlecloth deduplication even without a known section header
+const dupNoHeaderPaste = `
+2. Giddy Girl (5) W: 58.0kg J: Tim Clark 26.00 21.00 19.00 17.00 4.50 18.00 TO
+8. Dark Matter (2) W: 59.0kg J: James McDonald 3.80 3.20 2.80 2.50 1.35 2.60 TO
+13. You're The Choice (7) W: 57.0kg J: Zac Lloyd 6.50 4.50 3.60 3.20 1.50 3.30 TO
+Some Unknown Footer Market
+2. Giddy Girl (5) 9.50
+8. Dark Matter (2) 1.80
+13. You're The Choice (7) 2.10
+`;
+const deduped = parseSportsbetText(dupNoHeaderPaste, 6);
+assert.equal(deduped.length, 3, `Saddlecloth dedupe must keep only first occurrence (got ${deduped.length})`);
+assert.equal(deduped.find((r) => r.tab_no === 2).odds, 17.00);
+assert.equal(deduped.find((r) => r.tab_no === 8).odds, 2.50);
+assert.equal(deduped.find((r) => r.tab_no === 13).odds, 3.20);
+
+// 9. CSV round-trip
 const csvStr = toCsv(scored);
 assert.ok(csvStr.startsWith("race_id,") && csvStr.includes("REBEL ROYAL") && csvStr.includes('"M, W & J HAWKES"'));
 
-// 9. Zero external CDNs & full offline PWA files + SW v2 cache bump
+// 10. Zero external CDNs & full offline PWA files + SW v3 cache bump
 for (const rel of ["index.html", "styles.css", "src/app.js", "src/engine.js", "sw.js"]) {
   const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
   assert.ok(!/https?:\/\//i.test(txt), `External URL found in ${rel}`);
 }
-assert.ok(fs.readFileSync(path.join(ROOT, "sw.js"), "utf8").includes("racing-lab-v2"));
+assert.ok(fs.readFileSync(path.join(ROOT, "sw.js"), "utf8").includes("racing-lab-v3"));
 assert.ok(fs.existsSync(path.join(ROOT, "manifest.webmanifest")));
 
-console.log("ALL 24 RACING LAB v2 TESTS PASSED! (Sportsbet Flucs/TO/Recent/SCR, Clean Replace, Auto R-Detect, 0.10x Kelly Parity, Offline PWA)");
+console.log("ALL 30 RACING LAB v3 TESTS PASSED! (Extra-Market Truncation, Tab-No Dedupe, Sportsbet Flucs/TO/Recent/SCR, Clean Replace, Offline PWA)");

@@ -408,10 +408,16 @@ export function parseSportsbetText(rawText, raceId = 1) {
   const effectiveRaceId = Number(raceId) || headerInfo.raceId || 1;
   const numberedStartRe = /^\s*(\d{1,2})\s*[.)]\s+(.+)$/;
   const barrierSplitRe = /^([A-Za-z0-9][A-Za-z0-9'’\-\s()]*?)\s*\((\d{1,2})\)(?:\s+(.*))?$/;
+  const stopSectionRe = /\b(?:mystery\s+bets|extra\s+markets|insure\s*[23]|speed\s+maps?|expert\s+tips)\b/i;
 
   const blocks = [];
   let skippingRecent = false;
   for (const ln of lines) {
+    // Once we have started collecting runners, truncate before Sportsbet extra-market / tips sections
+    if (blocks.length > 0 && stopSectionRe.test(ln)) {
+      break;
+    }
+
     // Check compact single-line format ("1 HORSE NAME 4.50 1.80")
     const mCompact = TAB_LINE_RE.exec(ln);
     if (mCompact && !/^(race |barrier |j:|t:|w:|f:|recent:)/i.test(ln)) {
@@ -464,7 +470,17 @@ export function parseSportsbetText(rawText, raceId = 1) {
     }
   }
 
-  return blocks.map(({ tabNo, rname, bp, body }) => {
+  // Deduplicate by saddlecloth number (keep first occurrence only so extra markets can never duplicate runners)
+  const seenTabNos = new Set();
+  const uniqueBlocks = blocks.filter((b) => {
+    if (Number.isFinite(b.tabNo)) {
+      if (seenTabNos.has(b.tabNo)) return false;
+      seenTabNos.add(b.tabNo);
+    }
+    return true;
+  });
+
+  return uniqueBlocks.map(({ tabNo, rname, bp, body }) => {
     // Strip anything at or after "Recent:" inside any line
     const cleanBody = [];
     for (const rawLine of body) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = "racing-lab-v2";
+const CACHE_NAME = "racing-lab-v3";
 const ASSETS = [
   "./",
   "./index.html",
