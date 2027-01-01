@@ -1,0 +1,9 @@
+{
+  "name": "Racing Lab — 0.10x Kelly Analytics",
+  "short_name": "Racing Lab",
+  "description": "Offline horse racing 0.10x Kelly EV & vig-stripper phone app with Sportsbet paste parser, scratchings/deductions, CSV import/export & bet ledger.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#09111a",
+  "theme_color": "#064e3b"
+}

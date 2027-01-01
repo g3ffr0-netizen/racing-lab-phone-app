@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#064e3b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Racing Lab — 0.10x Kelly EV &amp; Vig-Stripper</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <div class="row" style="justify-content:space-between;">
+      <div>
+        <h1>🏇 Racing Lab</h1>
+        <p>0.10× Kelly EV · Vig Stripper · Scratchings · Sportsbet Parser · 100% Offline</p>
+      </div>
+      <button id="toggleGuideBtn" class="pill-btn" type="button">📖 Guide</button>
+    </div>
+  </header>
+
+  <nav class="tab-bar" aria-label="Main sections">
+    <button id="tabCardBtn" class="tab-btn active" type="button">🏇 Race Card &amp; +EV</button>
+    <button id="tabPasteBtn" class="tab-btn" type="button">📋 Paste / CSV</button>
+    <button id="tabLedgerBtn" class="tab-btn" type="button">📒 Bet Ledger (<span id="ledgerCount">0</span>)</button>
+  </nav>
+
+  <main>
+    <!-- COLLAPSIBLE QUICK GUIDE -->
+    <section id="guideCard" class="card" style="display:none;">
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">📖 Quick Race-Day Guide</h2>
+        <button id="closeGuideBtn" class="pill-btn" type="button">✕</button>
+      </div>
+      <ol class="guide-list">
+        <li><strong>Load Today's Races:</strong> Tap <strong>📋 Paste / CSV</strong> to paste a Sportsbet runner list from Chrome (Smart Merge keeps speed maps &amp; form!) or upload a race card <code>.csv</code>.</li>
+        <li><strong>Check the Dual Edges:</strong> <strong>Fair-Book Edge (≥6%)</strong> flags horses our bounded log-odds model rates above the vig-stripped market; <strong>Live +EV</strong> fires only when live fixed odds beat your Min +EV% threshold.</li>
+        <li><strong>Instant Scratchings &amp; Live Odds:</strong> Tap any runner's <strong>Odds</strong> to update live or hit <strong>SCR</strong> — overround, fair odds &amp; capped <code>0.10×</code> Kelly stakes recalculate in milliseconds!</li>
+        <li><strong>Track Every Bet Offline:</strong> Tap <strong>+ Bet</strong> on any runner to log it in your <strong>📒 Bet Ledger</strong> and track real P&amp;L and ROI.</li>
+      </ol>
+    </section>
+
+    <!-- =================================================== -->
+    <!-- TAB 1: RACE CARD & LIVE +EV ANALYTICS               -->
+    <!-- =================================================== -->
+    <div id="viewCard">
+      <!-- KPI STRIP -->
+      <div class="kpi-grid">
+        <div class="kpi"><span>Avg Overround</span><strong id="kpiOverround">--</strong></div>
+        <div class="kpi"><span>Fair Value (≥6%)</span><strong id="kpiFairVal" class="pos">0</strong></div>
+        <div class="kpi"><span>Live Fixed +EV</span><strong id="kpiLiveEv" class="gold">0 ($0)</strong></div>
+        <div class="kpi"><span>Target 0.10× Outlay</span><strong id="kpiTargOutlay">$0.00</strong></div>
+      </div>
+
+      <!-- STAKING & CONTROLS -->
+      <section class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <h2 style="margin:0;">⚙️ Staking &amp; Risk Controls</h2>
+          <button id="toggleControlsBtn" class="pill-btn" type="button">Hide</button>
+        </div>
+        <div id="controlsBody">
+          <div class="ctrl-grid">
+            <label class="field">
+              <span>Bankroll ($)</span>
+              <input id="bankrollInput" type="number" min="10" step="50" value="1000" />
+            </label>
+            <label class="field">
+              <span>Kelly Fraction: <b id="kellyVal">0.10×</b></span>
+              <input id="kellySlider" type="range" min="0.05" max="0.50" step="0.05" value="0.10" />
+            </label>
+            <label class="field">
+              <span>Min +EV Edge: <b id="minEvVal">3.0%</b></span>
+              <input id="minEvSlider" type="range" min="0" max="15" step="0.5" value="3.0" />
+            </label>
+            <label class="field">
+              <span>Max Stake Cap: <b id="maxCapVal">2.0%</b></span>
+              <input id="maxCapSlider" type="range" min="0.5" max="5.0" step="0.5" value="2.0" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- FILTER PILLS -->
+      <section class="card">
+        <div class="pill-strip" id="quickFilterStrip">
+          <button class="filter-pill active" data-filter="TOP_VALUE" type="button">🔥 Top Value (≥6%)</button>
+          <button class="filter-pill" data-filter="LIVE_EV" type="button">💰 Live +EV</button>
+          <button class="filter-pill" data-filter="ALL" type="button">📋 All Races</button>
+        </div>
+        <div class="pill-strip" id="raceFilterStrip" style="margin-top:6px;"></div>
+        <div id="raceMetaBanner" class="meta-bar" style="display:none;"></div>
+      </section>
+
+      <!-- RUNNER CARDS -->
+      <div id="runnerList" class="runner-list"></div>
+    </div>
+
+    <!-- =================================================== -->
+    <!-- TAB 2: PASTE SPORTSBET TEXT & CSV IMPORT / EXPORT   -->
+    <!-- =================================================== -->
+    <div id="viewPaste" style="display:none;">
+      <section class="card">
+        <h2>📋 Paste Sportsbet Runner Text</h2>
+        <p class="hint">Copy a race runner list straight from Sportsbet in Chrome or your phone, pick the Race #, and tap <strong>Parse &amp; Save</strong>. Leave Replace unchecked for <strong>Smart Merge</strong> (updates live odds &amp; scratchings while keeping speed maps &amp; form!).</p>
+        <div class="row" style="margin-bottom:8px;">
+          <label class="row" style="gap:6px;font-size:0.86rem;">
+            Race #:
+            <input id="pasteRaceId" type="number" min="1" max="15" value="1" style="width:72px;" />
+          </label>
+          <label class="row" style="gap:6px;font-size:0.84rem;color:#cbd5e1;cursor:pointer;">
+            <input id="pasteReplaceChk" type="checkbox" /> Replace / New Race
+          </label>
+        </div>
+        <textarea id="pasteRawInput" rows="7" placeholder="1. REBEL ROYAL (1)&#10;J: Tim Clark&#10;59.0kg&#10;2.30&#10;1.20&#10;2. STORM SEEKER (4)&#10;SCR ($0.15/$0.17)"></textarea>
+        <div class="row" style="margin-top:8px;">
+          <button id="parsePasteBtn" class="btn" style="flex:1;" type="button">✅ Parse &amp; Auto-Save</button>
+          <button id="clearPasteBtn" class="btn sec" type="button">Clear</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>📂 CSV Card Import &amp; Scored Export</h2>
+        <p class="hint">Upload any race card <code>.csv</code> or download the fully scored card (with fair odds, edge % and 0.10× Kelly stakes).</p>
+        <div class="row">
+          <label class="btn sec" style="cursor:pointer;flex:1;text-align:center;">
+            📂 Upload Race Card (.CSV)
+            <input id="csvUploadInput" type="file" accept=".csv,text/csv" style="display:none;" />
+          </label>
+          <button id="exportScoredCsvBtn" class="btn gold" style="flex:1;" type="button">💾 Export Scored CSV</button>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button id="resetDemoBtn" class="btn sec" style="width:100%;" type="button">🔄 Reset to Default 8-Race Canterbury Demo Card</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- =================================================== -->
+    <!-- TAB 3: OFFLINE BET LEDGER (P&L + ROI)               -->
+    <!-- =================================================== -->
+    <div id="viewLedger" style="display:none;">
+      <div class="kpi-grid">
+        <div class="kpi"><span>Total Staked</span><strong id="ledStaked">$0.00</strong></div>
+        <div class="kpi"><span>Net P&amp;L</span><strong id="ledPnl">$0.00</strong></div>
+        <div class="kpi"><span>ROI</span><strong id="ledRoi">0.0%</strong></div>
+        <div class="kpi"><span>Record (W-L-P)</span><strong id="ledRecord">0-0-0</strong></div>
+      </div>
+
+      <section class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <h2 style="margin:0;">📒 My Race-Day Bets (Offline)</h2>
+          <button id="clearLedgerBtn" class="pill-btn danger" type="button">Clear All</button>
+        </div>
+        <div id="ledgerList" class="runner-list"></div>
+      </section>
+    </div>
+
+    <!-- COMPACT FEEDBACK CARD -->
+    <section class="card">
+      <h2>💬 Quick Feedback</h2>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn sec fb-rate" data-rate="🔥 Mint!" type="button" style="flex:1;">🔥 Mint!</button>
+        <button class="btn sec fb-rate" data-rate="👍 Handy" type="button" style="flex:1;">👍 Handy</button>
+        <button class="btn sec fb-rate" data-rate="🤔 Tweak" type="button" style="flex:1;">🤔 Tweak</button>
+      </div>
+      <textarea id="fbNoteInput" rows="2" placeholder="Any track tweaks, exotics, or features you want next..." style="margin-bottom:8px;"></textarea>
+      <div class="row">
+        <button id="btnShareFeedback" class="btn" style="flex:1;" type="button">📤 Share Feedback</button>
+        <button id="btnCopyFeedback" class="btn sec" style="flex:1;" type="button">📋 Copy</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
